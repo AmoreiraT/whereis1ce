@@ -1,5 +1,5 @@
 import type { Map as MapboxMap } from 'mapbox-gl';
-import { Feature, FeatureCollection, GeoJsonProperties, Polygon } from 'geojson';
+import { Feature, FeatureCollection, GeoJsonProperties, Point, Polygon } from 'geojson';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Alert } from '@/features/alerts/domain/Alert';
@@ -10,6 +10,9 @@ import { preloadMapbox } from '@/shared/utils/mapboxPreload';
 const SOURCE_ID = 'alerts-geojson-source';
 const FILL_LAYER_ID = 'alerts-fill-layer';
 const OUTLINE_LAYER_ID = 'alerts-outline-layer';
+const POINT_SOURCE_ID = 'alerts-point-source';
+const MARKER_BUBBLE_LAYER_ID = 'alerts-marker-bubble-layer';
+const MARKER_TEXT_LAYER_ID = 'alerts-marker-text-layer';
 const LONG_PRESS_MS = 560;
 const LONG_PRESS_DRAG_TOLERANCE = 10;
 
@@ -37,6 +40,7 @@ export function AlertsMapView({
   const mapRef = useRef<MapboxMap | null>(null);
   const onCenterChangeRef = useRef(onCenterChange);
   const onLongPressReportRef = useRef(onLongPressReport);
+
   const styleUrl =
     theme === 'dark' ? 'mapbox://styles/mapbox/navigation-night-v1' : 'mapbox://styles/mapbox/navigation-day-v1';
   const styleRef = useRef<string>(styleUrl);
@@ -57,13 +61,13 @@ export function AlertsMapView({
   const longPressStartPointRef = useRef<{ x: number; y: number } | null>(null);
   const longPressLngLatRef = useRef<{ lng: number; lat: number } | null>(null);
   const suppressClickRef = useRef(false);
+  const pulseTimerRef = useRef<number | null>(null);
 
   const [mapReady, setMapReady] = useState(false);
   const [pinPulse, setPinPulse] = useState(false);
   const token = import.meta.env.VITE_MAPBOX_TOKEN;
-  const pulseTimerRef = useRef<number | null>(null);
 
-  const geoJson = useMemo(() => toFeatureCollection(alerts), [alerts]);
+  const mapData = useMemo(() => toMapFeatureCollections(alerts), [alerts]);
 
   useEffect(() => {
     onCenterChangeRef.current = onCenterChange;
@@ -127,10 +131,11 @@ export function AlertsMapView({
       });
 
       map.on('load', () => {
-        ensureAlertLayer(map, {
-          type: 'FeatureCollection',
-          features: [],
-        });
+        ensureAlertLayers(
+          map,
+          { type: 'FeatureCollection', features: [] },
+          { type: 'FeatureCollection', features: [] },
+        );
         setMapReady(true);
       });
 
@@ -153,6 +158,7 @@ export function AlertsMapView({
             setPinPulse(false);
             pulseTimerRef.current = null;
           }, 420);
+
           onLongPressReportRef.current(longPressLngLatRef.current);
           clearLongPress();
         }, LONG_PRESS_MS);
@@ -166,9 +172,7 @@ export function AlertsMapView({
 
         const dx = event.point.x - start.x;
         const dy = event.point.y - start.y;
-        const movedTooMuch = Math.hypot(dx, dy) > LONG_PRESS_DRAG_TOLERANCE;
-
-        if (movedTooMuch) {
+        if (Math.hypot(dx, dy) > LONG_PRESS_DRAG_TOLERANCE) {
           clearLongPress();
         }
       };
@@ -191,8 +195,11 @@ export function AlertsMapView({
           return;
         }
 
-        const feature = map.queryRenderedFeatures(event.point, { layers: [FILL_LAYER_ID] })[0];
-        if (!feature || feature.geometry.type !== 'Polygon') {
+        const feature = map.queryRenderedFeatures(event.point, {
+          layers: [MARKER_TEXT_LAYER_ID, MARKER_BUBBLE_LAYER_ID, FILL_LAYER_ID],
+        })[0];
+
+        if (!feature) {
           return;
         }
 
@@ -202,18 +209,22 @@ export function AlertsMapView({
         const rawType = String(propertyValue(properties, 'type') ?? 'inspection') as Alert['type'];
         const typeLabel = popupContext.typeLabels[rawType] ?? popupContext.typeLabels.inspection;
         const createdAt = Number(propertyValue(properties, 'createdAt'));
+        const markerNumber = propertyValue(properties, 'markerNumber');
 
         popup
           .setLngLat(event.lngLat)
           .setHTML(
-            `<strong>${safeValue(typeLabel)}</strong><br/>${safeValue(propertyValue(properties, 'description'))}<br/>${popupContext.radiusLabel}: ${safeValue(propertyValue(properties, 'radius'))}m<br/>${popupContext.timeLabel}: ${formatAlertTime(Number.isFinite(createdAt) ? createdAt : null, popupContext.locale)}`,
+            `<strong>${safeValue(typeLabel)} • ${safeValue(markerNumber)}</strong><br/>${safeValue(propertyValue(properties, 'description'))}<br/>${popupContext.radiusLabel}: ${safeValue(propertyValue(properties, 'radius'))}m<br/>${popupContext.timeLabel}: ${formatAlertTime(Number.isFinite(createdAt) ? createdAt : null, popupContext.locale)}`,
           )
           .addTo(map);
       });
 
       map.on('mousemove', (event) => {
         trackLongPressMove(event);
-        const isOverAlert = map.queryRenderedFeatures(event.point, { layers: [FILL_LAYER_ID] }).length > 0;
+        const isOverAlert =
+          map.queryRenderedFeatures(event.point, {
+            layers: [MARKER_TEXT_LAYER_ID, MARKER_BUBBLE_LAYER_ID, FILL_LAYER_ID],
+          }).length > 0;
         map.getCanvas().style.cursor = isOverAlert ? 'pointer' : '';
       });
 
@@ -244,8 +255,8 @@ export function AlertsMapView({
       return;
     }
 
-    ensureAlertLayer(map, geoJson);
-  }, [geoJson, mapReady]);
+    ensureAlertLayers(map, mapData.polygons, mapData.points);
+  }, [mapData, mapReady]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -260,9 +271,9 @@ export function AlertsMapView({
     styleRef.current = styleUrl;
     map.setStyle(styleUrl);
     map.once('style.load', () => {
-      ensureAlertLayer(map, geoJson);
+      ensureAlertLayers(map, mapData.polygons, mapData.points);
     });
-  }, [geoJson, mapReady, styleUrl]);
+  }, [mapData, mapReady, styleUrl]);
 
   useEffect(() => {
     if (!focusLocation) {
@@ -318,45 +329,87 @@ export function AlertsMapView({
   );
 }
 
-function ensureAlertLayer(map: MapboxMap, data: FeatureCollection) {
+function ensureAlertLayers(map: MapboxMap, polygonData: FeatureCollection, pointData: FeatureCollection) {
   const rootTheme = document.documentElement.dataset.theme;
   const fillColor = rootTheme === 'dark' ? '#ea3945' : '#c9232d';
   const lineColor = rootTheme === 'dark' ? '#f17882' : '#7d131a';
-  const existingSource = map.getSource(SOURCE_ID);
 
-  if (existingSource && existingSource.type === 'geojson') {
-    existingSource.setData(data);
+  const polygonSource = map.getSource(SOURCE_ID);
+  if (polygonSource && polygonSource.type === 'geojson') {
+    polygonSource.setData(polygonData);
+  } else {
+    map.addSource(SOURCE_ID, {
+      type: 'geojson',
+      data: polygonData,
+    });
+
+    map.addLayer({
+      id: FILL_LAYER_ID,
+      type: 'fill',
+      source: SOURCE_ID,
+      paint: {
+        'fill-color': fillColor,
+        'fill-opacity': 0.24,
+      },
+    });
+
+    map.addLayer({
+      id: OUTLINE_LAYER_ID,
+      type: 'line',
+      source: SOURCE_ID,
+      paint: {
+        'line-color': lineColor,
+        'line-width': 1.6,
+      },
+    });
+  }
+
+  const pointSource = map.getSource(POINT_SOURCE_ID);
+  if (pointSource && pointSource.type === 'geojson') {
+    pointSource.setData(pointData);
     return;
   }
 
-  map.addSource(SOURCE_ID, {
+  map.addSource(POINT_SOURCE_ID, {
     type: 'geojson',
-    data,
+    data: pointData,
   });
 
   map.addLayer({
-    id: FILL_LAYER_ID,
-    type: 'fill',
-    source: SOURCE_ID,
+    id: MARKER_BUBBLE_LAYER_ID,
+    type: 'circle',
+    source: POINT_SOURCE_ID,
     paint: {
-      'fill-color': fillColor,
-      'fill-opacity': 0.24,
+      'circle-radius': ['interpolate', ['linear'], ['zoom'], 3, 10, 6, 12, 10, 14],
+      'circle-color': fillColor,
+      'circle-opacity': 0.9,
+      'circle-stroke-color': rootTheme === 'dark' ? '#ffffff' : '#fff4f4',
+      'circle-stroke-width': 1.6,
     },
   });
 
   map.addLayer({
-    id: OUTLINE_LAYER_ID,
-    type: 'line',
-    source: SOURCE_ID,
+    id: MARKER_TEXT_LAYER_ID,
+    type: 'symbol',
+    source: POINT_SOURCE_ID,
+    layout: {
+      'text-field': ['get', 'markerLabel'],
+      'text-size': ['interpolate', ['linear'], ['zoom'], 3, 10, 6, 11, 10, 13],
+      'text-font': ['Open Sans Bold', 'Arial Unicode MS Bold'],
+      'text-allow-overlap': true,
+      'text-ignore-placement': true,
+    },
     paint: {
-      'line-color': lineColor,
-      'line-width': 1.6,
+      'text-color': '#ffffff',
+      'text-halo-color': rootTheme === 'dark' ? '#691016' : '#7d131a',
+      'text-halo-width': 1.1,
     },
   });
 }
 
-function toFeatureCollection(alerts: Alert[]): FeatureCollection {
-  const features: Feature<Polygon>[] = alerts.map((alert) => {
+function toMapFeatureCollections(alerts: Alert[]): { polygons: FeatureCollection; points: FeatureCollection } {
+  const polygonFeatures: Feature<Polygon>[] = alerts.map((alert, index) => {
+    const markerNumber = index + 1;
     const coordinates = createCirclePolygon(alert.location.lng, alert.location.lat, alert.radius);
 
     return {
@@ -367,6 +420,8 @@ function toFeatureCollection(alerts: Alert[]): FeatureCollection {
         description: alert.description,
         radius: alert.radius,
         createdAt: alert.createdAt,
+        markerNumber,
+        markerLabel: `⚑ ${markerNumber}`,
       },
       geometry: {
         type: 'Polygon',
@@ -375,9 +430,36 @@ function toFeatureCollection(alerts: Alert[]): FeatureCollection {
     };
   });
 
+  const pointFeatures: Feature<Point>[] = alerts.map((alert, index) => {
+    const markerNumber = index + 1;
+
+    return {
+      type: 'Feature',
+      properties: {
+        id: alert.id,
+        type: alert.type,
+        description: alert.description,
+        radius: alert.radius,
+        createdAt: alert.createdAt,
+        markerNumber,
+        markerLabel: `⚑ ${markerNumber}`,
+      },
+      geometry: {
+        type: 'Point',
+        coordinates: [alert.location.lng, alert.location.lat],
+      },
+    };
+  });
+
   return {
-    type: 'FeatureCollection',
-    features,
+    polygons: {
+      type: 'FeatureCollection',
+      features: polygonFeatures,
+    },
+    points: {
+      type: 'FeatureCollection',
+      features: pointFeatures,
+    },
   };
 }
 

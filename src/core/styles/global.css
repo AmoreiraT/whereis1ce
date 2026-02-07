@@ -719,17 +719,40 @@ textarea {
   gap: 0.26rem;
 }
 
-.mapboxgl-popup-content {
-  border-radius: 10px;
-  background: var(--glass-strong);
-  color: var(--ink);
-  border: 1px solid var(--border);
-  box-shadow: var(--shadow);
+.map-layout .mapboxgl-popup-content {
+  border-radius: 12px !important;
+  padding: 0.75rem 0.85rem !important;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.9), rgba(247, 243, 236, 0.86)) !important;
+  color: #1b1712 !important;
+  border: 1px solid rgba(90, 24, 30, 0.25) !important;
+  box-shadow: 0 14px 36px rgba(16, 10, 8, 0.35) !important;
+  backdrop-filter: blur(16px) saturate(1.12);
+  line-height: 1.35;
 }
 
-.mapboxgl-popup-tip {
-  border-top-color: var(--glass-strong);
-  border-bottom-color: var(--glass-strong);
+:root[data-theme='dark'] .map-layout .mapboxgl-popup-content {
+  background: linear-gradient(145deg, rgba(22, 28, 36, 0.9), rgba(14, 18, 24, 0.88)) !important;
+  color: #f4f7fb !important;
+  border: 1px solid rgba(255, 98, 109, 0.34) !important;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55) !important;
+}
+
+.map-layout .mapboxgl-popup-close-button {
+  color: inherit !important;
+  font-size: 1.4rem !important;
+  line-height: 1 !important;
+  padding: 0.15rem 0.35rem !important;
+  opacity: 0.9;
+}
+
+.map-layout .mapboxgl-popup-tip {
+  border-top-color: rgba(247, 243, 236, 0.9) !important;
+  border-bottom-color: rgba(247, 243, 236, 0.9) !important;
+}
+
+:root[data-theme='dark'] .map-layout .mapboxgl-popup-tip {
+  border-top-color: rgba(17, 22, 30, 0.92) !important;
+  border-bottom-color: rgba(17, 22, 30, 0.92) !important;
 }
 
 @media (max-width: 940px) {
